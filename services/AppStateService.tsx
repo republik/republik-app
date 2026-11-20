@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { AppState, AppStateStatus } from "react-native";
+import { AppState } from "react-native";
 
 import { useGlobalState } from "@/lib/GlobalState";
 
@@ -11,7 +11,8 @@ const AppStateService = () => {
     dispatch,
   } = useGlobalState();
 
-  const previousAppState = useRef<AppStateStatus>(AppState.currentState);
+  // RN 0.87+ types AppState.currentState as `string | null | undefined`.
+  const previousAppState = useRef(AppState.currentState);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextAppState) => {

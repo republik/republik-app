@@ -6,7 +6,7 @@ import type {
 } from "react-native-webview/lib/WebViewTypes";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import { Share, Platform, BackHandler, StatusBar } from "react-native";
+import { Share, Platform, BackHandler } from "react-native";
 import * as Sentry from "@sentry/react-native";
 
 import {
@@ -23,6 +23,11 @@ import { useColorContext } from "@/lib/ColorContext";
 import WebViewEventEmitter from "@/lib/WebViewEventEmitter";
 import { downloadFile } from "../lib/downloadFile";
 import { handleExternalLink } from "../lib/handleExternalLink";
+
+// react-native-webview 14 declares `class WebView<P = undefined>`, which turns
+// every JSX prop into `never`. Fixed upstream in v16 (react-native-webview
+// issue #3977). Remove this alias once the Expo SDK ships webview >= 16.
+const TypedWebView = WebView<object>;
 
 // Based on react-native-webview injection for Android
 // https://github.com/react-native-webview/react-native-webview/blob/194c6a2335b12cc05283413c44d0948eb5156e02/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManager.java#L651-L670
@@ -61,7 +66,7 @@ const Web = () => {
     pendingMessages,
     dispatch,
   } = useGlobalState();
-  const webviewRef = useRef<WebView>(null);
+  const webviewRef = useRef<WebView<object>>(null);
   const [webUrl, setWebUrl] = useState<string | undefined>();
   const [isReady, setIsReady] = useState(false);
   const { colors, colorSchemeKey } = useColorContext();
@@ -491,10 +496,10 @@ const Web = () => {
           edges={
             Platform.OS === "android"
               ? ["right", "left", "top", "bottom"]
-              : ["right", "left", "top"]
+              : ["top"]
           }
         >
-          <WebView
+          <TypedWebView
             ref={webviewRef}
             source={{ uri: webUrl }}
             applicationNameForUserAgent={`RepublikApp/${APP_VERSION}/${BUILD_NUMBER}`}
@@ -502,16 +507,6 @@ const Web = () => {
             onMessage={onMessage}
             onLoad={() => {
               setIsReady(true);
-            }}
-            onLoadStart={({ nativeEvent }) => {
-              if (isReady && nativeEvent.loading && Platform.OS === "ios") {
-                StatusBar.setNetworkActivityIndicatorVisible(true);
-              }
-            }}
-            onLoadEnd={({ nativeEvent }) => {
-              if (Platform.OS === "ios") {
-                StatusBar.setNetworkActivityIndicatorVisible(false);
-              }
             }}
             startInLoadingState
             renderLoading={() => <Loader loading />}
