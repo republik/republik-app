@@ -6,6 +6,43 @@ import { handleExternalLink } from "./handleExternalLink";
 import useWebViewEvent from "./useWebViewEvent";
 import { ShellEvent } from "./webViewMessages";
 
+/**
+ * The web sends react-native-haptic-feedback names (used by the first app),
+ * e.g. `impactLight` on pull-to-refresh in plattform's Frame/Header.tsx.
+ * Map them to the matching expo-haptics call.
+ */
+const HAPTICS: Record<string, () => Promise<void>> = {
+  impactLight: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+  impactMedium: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+  impactHeavy: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy),
+  soft: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft),
+  rigid: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
+  selection: () => Haptics.selectionAsync(),
+  notificationSuccess: () =>
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+  notificationWarning: () =>
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning),
+  notificationError: () =>
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
+  // expo-haptics names, which the app used to pass straight through
+  success: () =>
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+  warning: () =>
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning),
+  error: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
+};
+
+const haptic = async ({ type }: { type?: string } = {}) => {
+  const trigger = type ? HAPTICS[type] : undefined;
+  if (!trigger) {
+    if (__DEV__) {
+      console.warn(`Unknown haptic type "${type}"`);
+    }
+    return;
+  }
+  await trigger();
+};
+
 type SharePayload = {
   url: string;
   title: string;
@@ -53,10 +90,7 @@ const useShellWebViewEvents = () => {
 
   useWebViewEvent<SharePayload>(ShellEvent.SHARE, share);
 
-  useWebViewEvent<{ type: Haptics.NotificationFeedbackType }>(
-    ShellEvent.HAPTIC,
-    (payload) => Haptics.notificationAsync(payload.type)
-  );
+  useWebViewEvent<{ type?: string }>(ShellEvent.HAPTIC, haptic);
 
   useWebViewEvent<boolean>(ShellEvent.IS_SIGNED_IN, (isSignedIn) => {
     setPersistedState({ isSignedIn });
