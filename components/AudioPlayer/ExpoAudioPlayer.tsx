@@ -30,6 +30,11 @@ type AudioObject = {
 
 const SYNC_INTERVAL_WHILE_PLAYING = 500;
 
+// Audio commands have always run without holding up the WebView message
+// queue: seeking can take a while, and the web does not expect later
+// messages to wait for it.
+const NOT_BLOCKING = { blocking: false };
+
 // Keep in sync with SKIP_FORWARD_TIME / SKIP_BACKWARD_TIME of the web player
 // (plattform: apps/www/src/components/Audio/AudioPlayerController.tsx), so the
 // lock-screen buttons skip as far as the in-app buttons do.
@@ -465,13 +470,17 @@ const ExpoAudioPlayer = () => {
     isPlaying || isBuffering ? SYNC_INTERVAL_WHILE_PLAYING : null
   );
 
-  useWebViewEvent<number | undefined>(AudioEvent.PLAY, handlePlay);
-  useWebViewEvent<void>(AudioEvent.PAUSE, handlePause);
-  useWebViewEvent<void>(AudioEvent.STOP, handleStop);
-  useWebViewEvent<number>(AudioEvent.SEEK, handleSeek);
-  useWebViewEvent<number>(AudioEvent.FORWARD, handleForward);
-  useWebViewEvent<number>(AudioEvent.BACKWARD, handleBackward);
-  useWebViewEvent<number>(AudioEvent.PLAYBACK_RATE, handlePlaybackRate);
+  useWebViewEvent<number | undefined>(AudioEvent.PLAY, handlePlay, NOT_BLOCKING);
+  useWebViewEvent<void>(AudioEvent.PAUSE, handlePause, NOT_BLOCKING);
+  useWebViewEvent<void>(AudioEvent.STOP, handleStop, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.SEEK, handleSeek, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.FORWARD, handleForward, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.BACKWARD, handleBackward, NOT_BLOCKING);
+  useWebViewEvent<number>(
+    AudioEvent.PLAYBACK_RATE,
+    handlePlaybackRate,
+    NOT_BLOCKING
+  );
 
   type AudioSetupData = {
     item: AudioQueueItem;
@@ -524,11 +533,14 @@ const ExpoAudioPlayer = () => {
       } catch (error: any) {
         handleError(error);
       }
-    }
+    },
+    NOT_BLOCKING
   );
 
-  useWebViewEvent<UIState>(AudioEvent.UPDATE_UI_STATE, (newUIState: UIState) =>
-    setUIState(newUIState)
+  useWebViewEvent<UIState>(
+    AudioEvent.UPDATE_UI_STATE,
+    (newUIState: UIState) => setUIState(newUIState),
+    NOT_BLOCKING
   );
 
   useEffect(() => {

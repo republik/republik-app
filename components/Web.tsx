@@ -5,8 +5,7 @@ import type {
   WebViewHttpErrorEvent,
 } from "react-native-webview/lib/WebViewTypes";
 import { SafeAreaView } from "react-native-safe-area-context";
-import * as Haptics from "expo-haptics";
-import { Share, Platform, BackHandler } from "react-native";
+import { Platform, BackHandler } from "react-native";
 import * as Sentry from "@sentry/react-native";
 
 import {
@@ -20,9 +19,14 @@ import { useGlobalState, Message } from "../lib/GlobalState";
 import NetworkError from "./NetworkError";
 import Loader from "./Loader";
 import { useColorContext } from "@/lib/ColorContext";
-import WebViewEventEmitter from "@/lib/WebViewEventEmitter";
+import useWebViewEvent from "@/lib/useWebViewEvent";
+import useShellWebViewEvents from "@/lib/useShellWebViewEvents";
+import {
+  dispatchWebViewMessage,
+  ShellEvent,
+  WebViewMessage,
+} from "@/lib/webViewMessages";
 import { downloadFile } from "../lib/downloadFile";
-import { handleExternalLink } from "../lib/handleExternalLink";
 
 // react-native-webview 14 declares `class WebView<P = undefined>`, which turns
 // every JSX prop into `never`. Fixed upstream in v16 (react-native-webview
@@ -49,6 +53,8 @@ const generateMessageJS = (data: Message) => {
 };
 
 const getLast = (array: string[]) => array[array.length - 1];
+
+type QueuedMessage = WebViewMessage & { timestamp: number };
 
 // Strict same-origin check: rejects e.g. "https://www.republik.chchrome-error://..."
 const isFrontendUrl = (url: string | undefined | null): url is string => {
@@ -78,15 +84,11 @@ const Web = () => {
   const { appState } = globalState;
   const [didCrash, setDidCrash] = useState<boolean | undefined>();
 
-  // Message queue for async processing
-  const messageQueue = useRef<Array<{
-    type: string;
-    id: string;
-    colorSchemeKey?: string;
-    payload: any;
-    timestamp: number;
-  }>>([]);
+  // Messages from the web, handled one at a time in the order they arrived
+  const messageQueue = useRef<QueuedMessage[]>([]);
   const isProcessingQueue = useRef(false);
+
+  useShellWebViewEvents();
 
   useEffect(() => {
     console.log(appState, didCrash);
@@ -191,7 +193,7 @@ const Web = () => {
         webviewRef.current.injectJavaScript(`
           (function() {
             window.ReactNativeWebView.postMessage(
-              JSON.stringify({ type: 'urlSync', payload: { url: window.location.href } })
+              JSON.stringify({ type: '${ShellEvent.URL_SYNC}', payload: { url: window.location.href } })
             );
           })();
           true;
@@ -201,6 +203,17 @@ const Web = () => {
 
     return () => clearInterval(interval);
   }, [isReady]);
+
+  useWebViewEvent<{ url: string }>(ShellEvent.URL_SYNC, ({ url: syncUrl }) => {
+    if (!isFrontendUrl(syncUrl)) {
+      return;
+    }
+    const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(syncUrl);
+    if (shouldPersist && syncUrl !== persistedState.url) {
+      console.log(`[Persist] urlSync: ${syncUrl}`);
+      setPersistedState({ url: syncUrl });
+    }
+  });
 
   // This effect handles sending queued messages
   useEffect(() => {
@@ -228,16 +241,18 @@ const Web = () => {
     }, 2 * 1000);
   }, [isReady, pendingMessages, dispatch]);
 
-  // Process a single message from the queue
-  const processMessage = async (message: {
-    type: string;
-    id: string;
-    colorSchemeKey?: string;
-    payload: any;
-    timestamp: number;
-  }) => {
+  // Process a single message from the queue: validate it and hand it to the
+  // handlers registered with useWebViewEvent (see lib/webViewMessages.ts).
+  const processMessage = async (message: QueuedMessage) => {
+    if (typeof message?.type !== "string") {
+      if (__DEV__) {
+        console.warn("WebView message without a type:", message);
+      }
+      return;
+    }
+
     const startTime = Date.now();
-    
+
     try {
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => {
@@ -247,56 +262,7 @@ const Web = () => {
         }, 3000)
       );
 
-      const processingPromise = async () => {
-        switch (message.type) {
-          case "routeChange":
-            onNavigationStateChange(message.payload);
-            break;
-          case "urlSync": {
-            const syncUrl = message.payload.url;
-            if (!isFrontendUrl(syncUrl)) {
-              break;
-            }
-            const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(syncUrl);
-            if (shouldPersist && syncUrl !== persistedState.url) {
-              console.log(`[Persist] urlSync: ${syncUrl}`);
-              setPersistedState({ url: syncUrl });
-            }
-            break;
-          }
-          case "share":
-            await share(message.payload);
-            break;
-          case "haptic":
-            await Haptics.notificationAsync(message.payload.type);
-            break;
-          case "isSignedIn":
-            setPersistedState({ isSignedIn: message.payload });
-            break;
-          case "fullscreen-enter":
-            setGlobalState({ isFullscreen: true });
-            break;
-          case "fullscreen-exit":
-            setGlobalState({ isFullscreen: false });
-            break;
-          case "setColorScheme":
-            setPersistedState({ userSetColorScheme: message.colorSchemeKey });
-            break;
-          case "ackMessage":
-            dispatch({
-              type: "clearMessage",
-              id: message.id,
-            });
-            break;
-          case "external-link":
-            handleExternalLink();
-            break;
-          default:
-            WebViewEventEmitter.emit(message.type, message.payload);
-        }
-      };
-
-      await Promise.race([processingPromise(), timeoutPromise]);
+      await Promise.race([dispatchWebViewMessage(message), timeoutPromise]);
       
       // Log slow processing
       const processingTime = Date.now() - startTime;
@@ -342,12 +308,7 @@ const Web = () => {
   // Fast, non-blocking message handler - just parse and queue
   const onMessage = (e: WebViewMessageEvent) => {
     try {
-      const message: {
-        type: string;
-        id: string;
-        colorSchemeKey?: string;
-        payload: any;
-      } = JSON.parse(e.nativeEvent.data) || {};
+      const message: WebViewMessage = JSON.parse(e.nativeEvent.data) || {};
       
       devLog("onMessage (queued)", message);
       
@@ -367,42 +328,6 @@ const Web = () => {
         platform: Platform.OS
       });
       // Don't throw - keep WebView responsive
-    }
-  };
-
-  const share = async ({
-    url,
-    title,
-    message,
-    subject,
-    dialogTitle,
-  }: {
-    url: string;
-    title: string;
-    message: string;
-    subject: string;
-    dialogTitle: string;
-  }) => {
-    try {
-      await Share.share(
-        Platform.OS === "ios"
-          ? {
-              url,
-              title,
-              message,
-            }
-          : {
-              title,
-              message: [message, url].filter(Boolean).join("\n"),
-            },
-        {
-          dialogTitle,
-          subject,
-        }
-      );
-    } catch (error) {
-      // eslint-disable-next-line no-alert
-      alert(error instanceof Error ? error.message : "An error occurred");
     }
   };
 
@@ -474,6 +399,11 @@ const Web = () => {
       });
     }
   };
+
+  useWebViewEvent<{ url: string }>(
+    ShellEvent.ROUTE_CHANGE,
+    onNavigationStateChange
+  );
 
   return (
     <>
