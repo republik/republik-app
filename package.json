@@ -17,7 +17,6 @@
     "@expo/metro-runtime": "~58.0.17",
     "@sentry/cli": "3.3.5",
     "@sentry/react-native": "~8.28.0",
-    "events": "^3.3.0",
     "expo": "^58.0.26",
     "expo-application": "~58.1.2",
     "expo-asset": "~58.0.21",
