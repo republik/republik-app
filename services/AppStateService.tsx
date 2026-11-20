@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
 
 import { useGlobalState } from "@/lib/GlobalState";
+import { OutgoingShellEvent } from "@/lib/webViewMessages";
 
 const AppStateService = () => {
   const {
@@ -42,7 +43,7 @@ const AppStateService = () => {
     dispatch({
       type: "postMessage",
       content: {
-        type: "appState",
+        type: OutgoingShellEvent.APP_STATE,
         current: appState,
       },
     });

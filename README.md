@@ -148,7 +148,7 @@ The app persists the WebView's current URL to a SQLite-backed key-value store (`
 
 > **Android note:** `onNavigationStateChange` does not fire for `history.pushState()` calls. SPA navigation on Android relies entirely on `routeChange` messages from the web frontend.
 
-### Web → App Messages
+### Messages Between Web and App
 
 The web frontend talks to the app with `window.ReactNativeWebView.postMessage(JSON.stringify({ type, payload }))`. All messages take one path:
 
@@ -156,9 +156,11 @@ The web frontend talks to the app with `window.ReactNativeWebView.postMessage(JS
 2. The queue handles one message at a time: `processMessage` checks that it has a `type` and calls `dispatchWebViewMessage` (`lib/webViewMessages.ts`), with a 3-second timeout.
 3. `dispatchWebViewMessage` runs every handler registered for that `type` with the `useWebViewEvent` hook. In development, a message without a handler logs a warning.
 
-Message names are typed in `lib/webViewMessages.ts`: `ShellEvent` for the app shell (navigation, share, haptics, fullscreen, colour scheme, acknowledgements, external links) and the incoming `AudioEvent`s for the audio player. To find who handles a message, search for its enum member. Shell handlers live in `lib/useShellWebViewEvents.ts`, except `routeChange` and `urlSync`, which stay in `components/Web.tsx` because they need the WebView's history; audio handlers live in `components/AudioPlayer/ExpoAudioPlayer.tsx`.
+Message names are typed in `lib/webViewMessages.ts`: `IncomingShellEvent` for the app shell (navigation, share, haptics, fullscreen, colour scheme, acknowledgements, external links) and `IncomingAudioEvent` for the audio player. To find who handles a message, search for its enum member. Shell handlers live in `lib/useShellWebViewEvents.ts`, except `routeChange` and `urlSync`, which stay in `components/Web.tsx` because they need the WebView's history; audio handlers live in `components/AudioPlayer/ExpoAudioPlayer.tsx`.
 
 By default the queue waits for a handler's promise before it handles the next message, so messages are processed in the order they were sent (e.g. `share` waits for the share sheet, up to the timeout). Handlers registered with `{ blocking: false }`, such as the audio commands, start right away and do not hold up later messages.
+
+In the other direction, the app queues a message with `dispatch({ type: "postMessage", content })` from `useGlobalState`. `content` is an `OutgoingWebViewMessage`: its `type` is an `OutgoingShellEvent` or an outgoing `AudioEvent`, and the typecheck enforces the fields the web expects for it. `components/Web.tsx` delivers one message at a time and re-sends it every 2 seconds until the web answers with `ackMessage`.
 
 The names and payloads are a contract with the web (`plattform`, `apps/www`); keep them backwards compatible, since older web deployments and app versions are in use at the same time.
 

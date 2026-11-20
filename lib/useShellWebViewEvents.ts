@@ -1,10 +1,10 @@
 import * as Haptics from "expo-haptics";
-import { Platform, Share } from "react-native";
+import { Alert, Platform, Share } from "react-native";
 
 import { useGlobalState } from "./GlobalState";
 import { handleExternalLink } from "./handleExternalLink";
 import useWebViewEvent from "./useWebViewEvent";
-import { ShellEvent } from "./webViewMessages";
+import { IncomingShellEvent } from "./webViewMessages";
 
 /**
  * The web sends react-native-haptic-feedback names (used by the first app),
@@ -76,7 +76,8 @@ const share = async ({
       }
     );
   } catch (error) {
-    alert(error instanceof Error ? error.message : "An error occurred");
+    console.error("Share failed:", error);
+    Alert.alert("Fehler", "Ein unerwarteter Fehler ist aufgetreten.");
   }
 };
 
@@ -88,36 +89,36 @@ const share = async ({
 const useShellWebViewEvents = () => {
   const { setGlobalState, setPersistedState, dispatch } = useGlobalState();
 
-  useWebViewEvent<SharePayload>(ShellEvent.SHARE, share);
+  useWebViewEvent<SharePayload>(IncomingShellEvent.SHARE, share);
 
-  useWebViewEvent<{ type?: string }>(ShellEvent.HAPTIC, haptic);
+  useWebViewEvent<{ type?: string }>(IncomingShellEvent.HAPTIC, haptic);
 
-  useWebViewEvent<boolean>(ShellEvent.IS_SIGNED_IN, (isSignedIn) => {
+  useWebViewEvent<boolean>(IncomingShellEvent.IS_SIGNED_IN, (isSignedIn) => {
     setPersistedState({ isSignedIn });
   });
 
-  useWebViewEvent(ShellEvent.FULLSCREEN_ENTER, () => {
+  useWebViewEvent(IncomingShellEvent.FULLSCREEN_ENTER, () => {
     setGlobalState({ isFullscreen: true });
   });
 
-  useWebViewEvent(ShellEvent.FULLSCREEN_EXIT, () => {
+  useWebViewEvent(IncomingShellEvent.FULLSCREEN_EXIT, () => {
     setGlobalState({ isFullscreen: false });
   });
 
-  useWebViewEvent(ShellEvent.SET_COLOR_SCHEME, (_payload, message) => {
+  useWebViewEvent(IncomingShellEvent.SET_COLOR_SCHEME, (_payload, message) => {
     setPersistedState({ userSetColorScheme: message.colorSchemeKey });
   });
 
   // The web confirms an app→web message (see "postMessage" in GlobalState),
   // so it is no longer re-sent.
-  useWebViewEvent(ShellEvent.ACK_MESSAGE, (_payload, message) => {
+  useWebViewEvent(IncomingShellEvent.ACK_MESSAGE, (_payload, message) => {
     dispatch({
       type: "clearMessage",
       id: message.id,
     });
   });
 
-  useWebViewEvent(ShellEvent.EXTERNAL_LINK, () => {
+  useWebViewEvent(IncomingShellEvent.EXTERNAL_LINK, () => {
     handleExternalLink();
   });
 };

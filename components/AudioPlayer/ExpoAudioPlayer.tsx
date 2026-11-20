@@ -1,6 +1,7 @@
 /**
- * ExpoAudioPlayer - Prototype implementation using expo-audio
- * This is a drop-in replacement for HeadlessAudioPlayer using expo-audio (SDK 58)
+ * ExpoAudioPlayer plays the audio the web player controls, using expo-audio.
+ * It has no UI of its own: the web sends commands (see IncomingAudioEvent in
+ * lib/webViewMessages.ts) and the player reports its state back.
  */
 import { AudioQueueItem } from "./types/AudioQueueItem";
 import { AudioEvent } from "./AudioEvent";
@@ -183,7 +184,7 @@ const ExpoAudioPlayer = () => {
       dispatch({
         type: "postMessage",
         content: {
-          type: "onAppMediaProgressUpdate",
+          type: AudioEvent.MEDIA_PROGRESS_UPDATE,
           currentTime: player.currentTime,
           mediaId,
         },

@@ -14,4 +14,5 @@ export enum AudioEvent {
   QUEUE_ADVANCE = 'audio:queueAdvance',
   ERROR = 'audio:error',
   MINIMIZE_PLAYER = 'audio:minimizePlayer',
+  MEDIA_PROGRESS_UPDATE = 'onAppMediaProgressUpdate',
 }

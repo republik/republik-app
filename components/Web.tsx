@@ -9,13 +9,12 @@ import { Platform, BackHandler } from "react-native";
 import * as Sentry from "@sentry/react-native";
 
 import {
-  APP_VERSION,
+  APP_USER_AGENT,
   FRONTEND_BASE_URL,
   HOME_URL,
   devLog,
-  BUILD_NUMBER,
 } from "../constants/constants";
-import { useGlobalState, Message } from "../lib/GlobalState";
+import { useGlobalState, OutgoingMessage } from "../lib/GlobalState";
 import NetworkError from "./NetworkError";
 import Loader from "./Loader";
 import { useColorContext } from "@/lib/ColorContext";
@@ -23,8 +22,9 @@ import useWebViewEvent from "@/lib/useWebViewEvent";
 import useShellWebViewEvents from "@/lib/useShellWebViewEvents";
 import {
   dispatchWebViewMessage,
-  ShellEvent,
-  WebViewMessage,
+  IncomingShellEvent,
+  IncomingWebViewMessage,
+  OutgoingShellEvent,
 } from "@/lib/webViewMessages";
 import { downloadFile } from "../lib/downloadFile";
 
@@ -35,7 +35,7 @@ const TypedWebView = WebView<object>;
 
 // Based on react-native-webview injection for Android
 // https://github.com/react-native-webview/react-native-webview/blob/194c6a2335b12cc05283413c44d0948eb5156e02/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManager.java#L651-L670
-const generateMessageJS = (data: Message) => {
+const generateMessageJS = (data: OutgoingMessage) => {
   return [
     "(function(){",
     "var event;",
@@ -54,7 +54,7 @@ const generateMessageJS = (data: Message) => {
 
 const getLast = (array: string[]) => array[array.length - 1];
 
-type QueuedMessage = WebViewMessage & { timestamp: number };
+type QueuedMessage = IncomingWebViewMessage & { timestamp: number };
 
 // Strict same-origin check: rejects e.g. "https://www.republik.chchrome-error://..."
 const isFrontendUrl = (url: string | undefined | null): url is string => {
@@ -91,7 +91,6 @@ const Web = () => {
   useShellWebViewEvents();
 
   useEffect(() => {
-    console.log(appState, didCrash);
     if (didCrash && appState === "active" && webviewRef.current) {
       webviewRef.current.reload();
       setDidCrash(false);
@@ -107,7 +106,7 @@ const Web = () => {
     dispatch({
       type: "postMessage",
       content: {
-        type: "osColorScheme",
+        type: OutgoingShellEvent.OS_COLOR_SCHEME,
         value: colorSchemeKey,
       },
     });
@@ -131,7 +130,7 @@ const Web = () => {
         dispatch({
           type: "postMessage",
           content: {
-            type: "back",
+            type: OutgoingShellEvent.BACK,
           },
         });
         // needs to happen after setGlobalState because set happens instantaneously instant in react native
@@ -165,7 +164,7 @@ const Web = () => {
         dispatch({
           type: "postMessage",
           content: {
-            type: "push-route",
+            type: OutgoingShellEvent.PUSH_ROUTE,
             url: globalState.pendingUrl.replace(FRONTEND_BASE_URL, ""),
           },
         });
@@ -193,7 +192,7 @@ const Web = () => {
         webviewRef.current.injectJavaScript(`
           (function() {
             window.ReactNativeWebView.postMessage(
-              JSON.stringify({ type: '${ShellEvent.URL_SYNC}', payload: { url: window.location.href } })
+              JSON.stringify({ type: '${IncomingShellEvent.URL_SYNC}', payload: { url: window.location.href } })
             );
           })();
           true;
@@ -204,16 +203,19 @@ const Web = () => {
     return () => clearInterval(interval);
   }, [isReady]);
 
-  useWebViewEvent<{ url: string }>(ShellEvent.URL_SYNC, ({ url: syncUrl }) => {
-    if (!isFrontendUrl(syncUrl)) {
-      return;
+  useWebViewEvent<{ url: string }>(
+    IncomingShellEvent.URL_SYNC,
+    ({ url: syncUrl }) => {
+      if (!isFrontendUrl(syncUrl)) {
+        return;
+      }
+      const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(syncUrl);
+      if (shouldPersist && syncUrl !== persistedState.url) {
+        console.log(`[Persist] urlSync: ${syncUrl}`);
+        setPersistedState({ url: syncUrl });
+      }
     }
-    const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(syncUrl);
-    if (shouldPersist && syncUrl !== persistedState.url) {
-      console.log(`[Persist] urlSync: ${syncUrl}`);
-      setPersistedState({ url: syncUrl });
-    }
-  });
+  );
 
   // This effect handles sending queued messages
   useEffect(() => {
@@ -308,7 +310,7 @@ const Web = () => {
   // Fast, non-blocking message handler - just parse and queue
   const onMessage = (e: WebViewMessageEvent) => {
     try {
-      const message: WebViewMessage = JSON.parse(e.nativeEvent.data) || {};
+      const message: IncomingWebViewMessage = JSON.parse(e.nativeEvent.data) || {};
       
       devLog("onMessage (queued)", message);
       
@@ -401,7 +403,7 @@ const Web = () => {
   };
 
   useWebViewEvent<{ url: string }>(
-    ShellEvent.ROUTE_CHANGE,
+    IncomingShellEvent.ROUTE_CHANGE,
     onNavigationStateChange
   );
 
@@ -426,7 +428,7 @@ const Web = () => {
           <TypedWebView
             ref={webviewRef}
             source={{ uri: webUrl }}
-            applicationNameForUserAgent={`RepublikApp/${APP_VERSION}/${BUILD_NUMBER}`}
+            applicationNameForUserAgent={APP_USER_AGENT}
             onNavigationStateChange={onNavigationStateChange}
             onMessage={onMessage}
             onLoad={() => {

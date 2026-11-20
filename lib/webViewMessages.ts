@@ -1,17 +1,23 @@
 import { AudioEvent } from "@/components/AudioPlayer/AudioEvent";
+import type { ColorSchemeSetting } from "./GlobalState";
 
 /**
- * Messages the web frontend (plattform, apps/www) sends to the app via
- * `window.ReactNativeWebView.postMessage`. The names and payloads are a
- * contract with the web: renaming one here breaks older web deployments.
+ * Messages between the app and the web frontend (plattform, apps/www). The
+ * names and payloads are a contract with the web: renaming one here breaks
+ * older web deployments.
  *
- * Every message is routed the same way (see `components/Web.tsx`):
- * `onMessage` queues it, the queue calls `dispatchWebViewMessage`, and the
- * handlers registered with `useWebViewEvent` for its `type` run.
+ * Web → app: the web calls `window.ReactNativeWebView.postMessage`. Every
+ * message is routed the same way (see `components/Web.tsx`): `onMessage`
+ * queues it, the queue calls `dispatchWebViewMessage`, and the handlers
+ * registered with `useWebViewEvent` for its `type` run.
+ *
+ * App → web: `dispatch({ type: "postMessage", content })` from `useGlobalState`
+ * queues an `OutgoingWebViewMessage`; `components/Web.tsx` delivers it and
+ * re-sends it until the web answers with `ackMessage`.
  */
 
 /** Messages handled by the app shell (navigation, sharing, system UI). */
-export enum ShellEvent {
+export enum IncomingShellEvent {
   ROUTE_CHANGE = "routeChange",
   URL_SYNC = "urlSync",
   SHARE = "share",
@@ -36,20 +42,73 @@ export type IncomingAudioEvent =
   | AudioEvent.SETUP_TRACK
   | AudioEvent.UPDATE_UI_STATE;
 
-/** Every message type the app knows how to handle. */
-export type WebViewEventName = ShellEvent | IncomingAudioEvent;
+/** Messages the app shell sends to the web. */
+export enum OutgoingShellEvent {
+  BACK = "back",
+  PUSH_ROUTE = "push-route",
+  OS_COLOR_SCHEME = "osColorScheme",
+  APP_STATE = "appState",
+  ON_PUSH_REGISTERED = "onPushRegistered",
+  AUTHORIZATION = "authorization",
+}
 
-export type WebViewMessage = {
+export type AudioSyncPayload = {
+  itemId: string;
+  playerState: string;
+  duration: number;
+  currentTime: number;
+  playbackRate: number;
+  forceUpdate?: boolean;
+};
+
+/**
+ * Fields sent next to `type` for each app→web message. The shapes differ per
+ * message because the web reads them that way (see plattform's
+ * NativeApp/MessageSync.js and app/components/native-app/handlers).
+ */
+type OutgoingMessageFields = {
+  [OutgoingShellEvent.BACK]: unknown; // no fields besides type
+  [OutgoingShellEvent.PUSH_ROUTE]: { url: string };
+  [OutgoingShellEvent.OS_COLOR_SCHEME]: { value: string };
+  [OutgoingShellEvent.APP_STATE]: { current: string };
+  [OutgoingShellEvent.ON_PUSH_REGISTERED]: {
+    data: {
+      token: string;
+      os: string;
+      osVersion: string | number;
+      brand: string | null;
+      model: string | null;
+      deviceId: string | null;
+      appVersion: string | null;
+      userAgent: string;
+    };
+  };
+  [OutgoingShellEvent.AUTHORIZATION]: { url: unknown };
+  [AudioEvent.SYNC]: { payload: AudioSyncPayload };
+  [AudioEvent.QUEUE_ADVANCE]: { payload: string };
+  [AudioEvent.ERROR]: { payload: string };
+  [AudioEvent.MINIMIZE_PLAYER]: { payload: null };
+  [AudioEvent.MEDIA_PROGRESS_UPDATE]: { currentTime: number; mediaId: string };
+};
+
+export type OutgoingWebViewMessage = {
+  [K in keyof OutgoingMessageFields]: { type: K } & OutgoingMessageFields[K];
+}[keyof OutgoingMessageFields];
+
+/** Every message type the app knows how to handle. */
+export type WebViewEventName = IncomingShellEvent | IncomingAudioEvent;
+
+export type IncomingWebViewMessage = {
   type: string;
   id?: string;
   payload?: any;
   // Sent by the web's useColorScheme next to (not inside) the payload.
-  colorSchemeKey?: string;
+  colorSchemeKey?: ColorSchemeSetting;
 };
 
 export type WebViewEventHandler<P = any> = (
   payload: P,
-  message: WebViewMessage
+  message: IncomingWebViewMessage
 ) => Promise<void> | void;
 
 type Subscription = {
@@ -91,7 +150,7 @@ export function subscribeWebViewEvent(
  * error a blocking handler throws.
  */
 export async function dispatchWebViewMessage(
-  message: WebViewMessage
+  message: IncomingWebViewMessage
 ): Promise<void> {
   const set = subscriptions.get(message.type);
   if (!set || set.size === 0) {
