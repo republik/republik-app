@@ -140,11 +140,11 @@ Copy `.env.example` to `.env` and fill in the required values:
 
 ### URL Persistence
 
-The app persists the WebView's current URL to MMKV storage so users return to their last-viewed page on next launch. Three complementary strategies ensure the URL is saved reliably:
+The app persists the WebView's current URL to a SQLite-backed key-value store (`expo-sqlite/kv-store`) so users return to their last-viewed page on next launch. Three complementary strategies ensure the URL is saved reliably:
 
-1. **Navigation events**: The web frontend sends a `routeChange` postMessage on every navigation. On iOS, `onNavigationStateChange` also fires for `pushState` navigations. Both paths write to MMKV immediately.
+1. **Navigation events**: The web frontend sends a `routeChange` postMessage on every navigation. On iOS, `onNavigationStateChange` also fires for `pushState` navigations. Both paths write to storage immediately.
 2. **Periodic sync**: A 10-second interval reads `window.location.href` from the WebView and persists it if it differs from the stored value — a safety net in case a `routeChange` message is dropped.
-3. **Background flush**: When the app transitions to background or inactive, a synchronous MMKV write is forced as a last-chance flush before the OS suspends the process.
+3. **Background flush**: When the app transitions to background or inactive, a synchronous storage write is forced as a last-chance flush before the OS suspends the process.
 
 > **Android note:** `onNavigationStateChange` does not fire for `history.pushState()` calls. SPA navigation on Android relies entirely on `routeChange` messages from the web frontend.
 

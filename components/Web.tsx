@@ -270,12 +270,6 @@ const Web = () => {
           case "haptic":
             await Haptics.notificationAsync(message.payload.type);
             break;
-          case "play-audio":
-            setGlobalState({ autoPlayAudio: message.payload });
-            setPersistedState({
-              audio: message.payload,
-            });
-            break;
           case "isSignedIn":
             setPersistedState({ isSignedIn: message.payload });
             break;
@@ -466,7 +460,7 @@ const Web = () => {
         console.log(`[Persist] routeChange: ${url}`);
         const success = setPersistedState({ url });
         if (!success) {
-          console.warn("[Persist] routeChange: MMKV write failed");
+          console.warn("[Persist] routeChange: state write failed");
         }
       }
     }

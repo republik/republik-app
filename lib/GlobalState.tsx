@@ -7,12 +7,14 @@ import React, {
   useRef,
   ReactNode,
 } from "react";
-// import AsyncStorage from "@react-native-async-storage/async-storage";
-import { MMKV } from 'react-native-mmkv';
+import { Storage } from "expo-sqlite/kv-store";
 import * as Crypto from "expo-crypto";
 
-// MMKV v3 has proper New Architecture support
-const storage = new MMKV();
+// Key-value store backed by SQLite, maintained by Expo. The synchronous API is
+// used on purpose: AppStateService relies on writes finishing before the app
+// is suspended. State persisted by older app versions (in MMKV) is not
+// migrated; users start with a fresh state after updating.
+const storage = Storage;
 
 export interface Message {
   type: "postMessage" | "clearMessage" | "markMessage";
@@ -50,7 +52,6 @@ export const useGlobalState = (): GlobalStateContext => {
 
 const KEY = "globalState";
 
-// Updated readStore using MMKV
 const readStore = ({
   setPersistedStateInternal,
   setGlobalState,
@@ -61,7 +62,7 @@ const readStore = ({
   setError: (error: Error) => void;
 }) => {
   try {
-    const storedStateString = storage.getString(KEY);
+    const storedStateString = storage.getItemSync(KEY);
     const storedState = storedStateString ? JSON.parse(storedStateString) : {};
     setPersistedStateInternal(storedState);
   } catch (e) {
@@ -71,7 +72,6 @@ const readStore = ({
   setGlobalState({ persistedStateReady: true });
 };
 
-// Updated writeStore using MMKV
 const writeStore = ({
   persistedState,
   setError,
@@ -80,7 +80,7 @@ const writeStore = ({
   setError: (error: Error) => void;
 }): boolean => {
   try {
-    storage.set(KEY, JSON.stringify(persistedState));
+    storage.setItemSync(KEY, JSON.stringify(persistedState));
     return true;
   } catch (e) {
     console.error("writeStore", e);

@@ -120,7 +120,8 @@
         }
       ],
       "expo-asset",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-sqlite"
     ],
     "extra": {
       "eas": {

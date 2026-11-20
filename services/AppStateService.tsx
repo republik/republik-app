@@ -21,7 +21,7 @@ const AppStateService = () => {
         (nextAppState === "background" || nextAppState === "inactive")
       ) {
         // Passing {} changes no data, but forces a synchronous re-write of
-        // the current in-memory state to MMKV. This is a last-chance flush
+        // the current in-memory state to storage. This is a last-chance flush
         // before the OS suspends (or potentially kills) the process.
         console.log("[Persist] background flush");
         setPersistedState({});
