@@ -44,7 +44,6 @@ export type IncomingAudioEvent =
 
 /** Messages the app shell sends to the web. */
 export enum OutgoingShellEvent {
-  BACK = "back",
   PUSH_ROUTE = "push-route",
   OS_COLOR_SCHEME = "osColorScheme",
   APP_STATE = "appState",
@@ -67,7 +66,6 @@ export type AudioSyncPayload = {
  * NativeApp/MessageSync.js and app/components/native-app/handlers).
  */
 type OutgoingMessageFields = {
-  [OutgoingShellEvent.BACK]: unknown; // no fields besides type
   [OutgoingShellEvent.PUSH_ROUTE]: { url: string };
   [OutgoingShellEvent.OS_COLOR_SCHEME]: { value: string };
   [OutgoingShellEvent.APP_STATE]: { current: string };
