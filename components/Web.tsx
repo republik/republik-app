@@ -41,6 +41,9 @@ import {
 // issue #3977). Remove this alias once the Expo SDK ships webview >= 16.
 const TypedWebView = WebView<object>;
 
+// "No internet connection": iOS NSURLErrorNotConnectedToInternet, Android ERROR_HOST_LOOKUP
+const OFFLINE_ERROR_CODE = Platform.OS === "ios" ? -1009 : -2;
+
 // Based on react-native-webview injection for Android
 // https://github.com/react-native-webview/react-native-webview/blob/194c6a2335b12cc05283413c44d0948eb5156e02/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManager.java#L651-L670
 const generateMessageJS = (data: OutgoingMessage) => {
@@ -336,39 +339,53 @@ const Web = () => {
     }
   };
 
-  const captureWebViewFailure = (kind: string, summary: string, data: object) => {
-    Sentry.captureMessage(`WebView ${kind}: ${summary}`, {
-      level: "error",
+  const captureWebViewFailure = (
+    kind: "onError" | "onHttpError",
+    code: number,
+    description: string,
+    data: object,
+    level: Sentry.SeverityLevel = "error"
+  ) => {
+    Sentry.captureMessage(`WebView ${kind}: ${code} ${description}`, {
+      level,
+      // One issue per failure type and code. The description is localized
+      // (German/English), so it must not split the grouping.
+      fingerprint: ["webview", kind, String(code)],
       contexts: { webview: { ...data, expectedUrl: webUrl } },
     });
   };
 
+  // Called once per failed page load.
   const onWebViewError = (e: WebViewErrorEvent) => {
     const { code, description } = e.nativeEvent;
-    captureWebViewFailure("onError", `${code} ${description}`, e.nativeEvent);
+    if (code === OFFLINE_ERROR_CODE) {
+      // The device is offline: not a bug. Keep it as context for later events.
+      Sentry.addBreadcrumb({
+        category: "webview",
+        level: "warning",
+        message: `WebView offline: ${code} ${description}`,
+      });
+      return;
+    }
+    captureWebViewFailure("onError", code, description, e.nativeEvent);
   };
 
   const onWebViewHttpError = (e: WebViewHttpErrorEvent) => {
     const { statusCode, description } = e.nativeEvent;
     captureWebViewFailure(
       "onHttpError",
-      `${statusCode} ${description}`,
-      e.nativeEvent
+      statusCode,
+      description,
+      e.nativeEvent,
+      statusCode >= 500 ? "error" : "warning"
     );
   };
 
-  const renderWebViewError = (
-    domain: string | undefined,
-    code: number,
-    description: string
-  ) => {
-    captureWebViewFailure("renderError", `${code} ${description}`, {
-      domain,
-      code,
-      description,
-    });
-    return <NetworkError onReload={() => webviewRef.current?.reload()} />;
-  };
+  // Called on every render while the error screen is shown, so it must not
+  // report anything (that flooded Sentry). onError reports the failure once.
+  const renderWebViewError = () => (
+    <NetworkError onReload={() => webviewRef.current?.reload()} />
+  );
 
   // Called by the WebView for page loads and History API changes (pushState,
   // replaceState, back/forward) on both iOS and Android.
