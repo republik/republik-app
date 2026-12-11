@@ -3,30 +3,50 @@ import { WebView, WebViewMessageEvent } from "react-native-webview";
 import type {
   WebViewErrorEvent,
   WebViewHttpErrorEvent,
+  WebViewNavigation,
 } from "react-native-webview/lib/WebViewTypes";
 import { SafeAreaView } from "react-native-safe-area-context";
-import * as Haptics from "expo-haptics";
-import { Share, Platform, BackHandler, StatusBar } from "react-native";
+import { Platform, BackHandler } from "react-native";
 import * as Sentry from "@sentry/react-native";
 
 import {
-  APP_VERSION,
+  APP_USER_AGENT,
   FRONTEND_BASE_URL,
+  HOME_PATH,
   HOME_URL,
   devLog,
-  BUILD_NUMBER,
 } from "../constants/constants";
-import { useGlobalState, Message } from "../lib/GlobalState";
+import { useGlobalState, OutgoingMessage } from "../lib/GlobalState";
 import NetworkError from "./NetworkError";
 import Loader from "./Loader";
 import { useColorContext } from "@/lib/ColorContext";
-import WebViewEventEmitter from "@/lib/WebViewEventEmitter";
+import useWebViewEvent from "@/lib/useWebViewEvent";
+import useShellWebViewEvents from "@/lib/useShellWebViewEvents";
+import {
+  dispatchWebViewMessage,
+  IncomingShellEvent,
+  IncomingWebViewMessage,
+  OutgoingShellEvent,
+} from "@/lib/webViewMessages";
 import { downloadFile } from "../lib/downloadFile";
-import { handleExternalLink } from "../lib/handleExternalLink";
+import {
+  isHomeUrl,
+  isRestorableUrl,
+  pathForLog,
+  withoutHash,
+} from "../lib/urls";
+
+// react-native-webview 14 declares `class WebView<P = undefined>`, which turns
+// every JSX prop into `never`. Fixed upstream in v16 (react-native-webview
+// issue #3977). Remove this alias once the Expo SDK ships webview >= 16.
+const TypedWebView = WebView<object>;
+
+// "No internet connection": iOS NSURLErrorNotConnectedToInternet, Android ERROR_HOST_LOOKUP
+const OFFLINE_ERROR_CODE = Platform.OS === "ios" ? -1009 : -2;
 
 // Based on react-native-webview injection for Android
 // https://github.com/react-native-webview/react-native-webview/blob/194c6a2335b12cc05283413c44d0948eb5156e02/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManager.java#L651-L670
-const generateMessageJS = (data: Message) => {
+const generateMessageJS = (data: OutgoingMessage) => {
   return [
     "(function(){",
     "var event;",
@@ -43,14 +63,7 @@ const generateMessageJS = (data: Message) => {
   ].join("");
 };
 
-const getLast = (array: string[]) => array[array.length - 1];
-
-// Strict same-origin check: rejects e.g. "https://www.republik.chchrome-error://..."
-const isFrontendUrl = (url: string | undefined | null): url is string => {
-  if (!url || !url.startsWith(FRONTEND_BASE_URL)) return false;
-  const next = url.charAt(FRONTEND_BASE_URL.length);
-  return next === "" || next === "/" || next === "?" || next === "#";
-};
+type QueuedMessage = IncomingWebViewMessage & { timestamp: number };
 
 const Web = () => {
   const {
@@ -61,30 +74,26 @@ const Web = () => {
     pendingMessages,
     dispatch,
   } = useGlobalState();
-  const webviewRef = useRef<WebView>(null);
+  const webviewRef = useRef<WebView<object>>(null);
   const [webUrl, setWebUrl] = useState<string | undefined>();
   const [isReady, setIsReady] = useState(false);
   const { colors, colorSchemeKey } = useColorContext();
 
-  const [history, setHistory] = useState<string[]>([]);
-  const historyRef = useRef<string[]>([]);
-  historyRef.current = history;
+  // Latest state reported by the WebView itself (not by the web's messages):
+  // its own back-forward list is the source of truth for the back button.
+  const currentUrlRef = useRef<string | undefined>(undefined);
+  const canGoBackRef = useRef(false);
 
   const { appState } = globalState;
   const [didCrash, setDidCrash] = useState<boolean | undefined>();
 
-  // Message queue for async processing
-  const messageQueue = useRef<Array<{
-    type: string;
-    id: string;
-    colorSchemeKey?: string;
-    payload: any;
-    timestamp: number;
-  }>>([]);
+  // Messages from the web, handled one at a time in the order they arrived
+  const messageQueue = useRef<QueuedMessage[]>([]);
   const isProcessingQueue = useRef(false);
 
+  useShellWebViewEvents();
+
   useEffect(() => {
-    console.log(appState, didCrash);
     if (didCrash && appState === "active" && webviewRef.current) {
       webviewRef.current.reload();
       setDidCrash(false);
@@ -100,38 +109,32 @@ const Web = () => {
     dispatch({
       type: "postMessage",
       content: {
-        type: "osColorScheme",
+        type: OutgoingShellEvent.OS_COLOR_SCHEME,
         value: colorSchemeKey,
       },
     });
   }, [colorSchemeKey, dispatch]);
 
-  // Capture Android back button press
+  // Android back button: go back in the WebView's own history. With no
+  // history left, go to the home page first, then leave the app.
   useEffect(() => {
     if (Platform.OS !== "android") {
       return;
     }
     const backAction = () => {
-      const currentHistory = historyRef.current;
-      if (
-        currentHistory?.length === 1 &&
-        getLast(currentHistory) === HOME_URL
-      ) {
-        BackHandler.exitApp();
-        return false;
-      }
-      if (currentHistory?.length) {
-        dispatch({
-          type: "postMessage",
-          content: {
-            type: "back",
-          },
-        });
-        // needs to happen after setGlobalState because set happens instantaneously instant in react native
-        setHistory(currentHistory.slice(0, currentHistory.length - 1));
+      if (canGoBackRef.current) {
+        webviewRef.current?.goBack();
         return true;
       }
-      setGlobalState({ pendingUrl: HOME_URL });
+      if (isHomeUrl(currentUrlRef.current)) {
+        // Not handled: Android closes the app.
+        return false;
+      }
+      // Replace (not push) the current entry, so the WebView history stays
+      // empty and the next back press closes the app.
+      webviewRef.current?.injectJavaScript(
+        `window.location.replace(${JSON.stringify(HOME_PATH)}); true;`
+      );
       return true;
     };
     const subscription = BackHandler.addEventListener(
@@ -141,7 +144,7 @@ const Web = () => {
     return () => {
       subscription.remove();
     };
-  }, [setGlobalState, dispatch]);
+  }, []);
 
   useEffect(() => {
     // wait for all services
@@ -158,7 +161,7 @@ const Web = () => {
         dispatch({
           type: "postMessage",
           content: {
-            type: "push-route",
+            type: OutgoingShellEvent.PUSH_ROUTE,
             url: globalState.pendingUrl.replace(FRONTEND_BASE_URL, ""),
           },
         });
@@ -167,10 +170,12 @@ const Web = () => {
       }
       setGlobalState({ pendingUrl: null });
     } else if (!webUrl) {
-      const restoredUrl = isFrontendUrl(persistedState.url)
+      const restoredUrl = isRestorableUrl(persistedState.url)
         ? persistedState.url
         : HOME_URL;
-      console.log(`[Persist] restore: ${restoredUrl} (stored: ${persistedState.url ?? "none"})`);
+      console.log(
+        `[Persist] restore: ${pathForLog(restoredUrl)} (stored: ${pathForLog(persistedState.url)})`
+      );
       setWebUrl(restoredUrl);
     }
   }, [webUrl, globalState, persistedState, setGlobalState, dispatch]);
@@ -186,7 +191,7 @@ const Web = () => {
         webviewRef.current.injectJavaScript(`
           (function() {
             window.ReactNativeWebView.postMessage(
-              JSON.stringify({ type: 'urlSync', payload: { url: window.location.href } })
+              JSON.stringify({ type: '${IncomingShellEvent.URL_SYNC}', payload: { url: window.location.href } })
             );
           })();
           true;
@@ -196,6 +201,27 @@ const Web = () => {
 
     return () => clearInterval(interval);
   }, [isReady]);
+
+  // Remembers the page to reopen on the next launch.
+  const persistUrl = (url: string, source: string) => {
+    if (!isRestorableUrl(url)) {
+      return;
+    }
+    const urlToStore = withoutHash(url);
+    if (urlToStore === persistedState.url) {
+      return;
+    }
+    console.log(`[Persist] ${source}: ${pathForLog(urlToStore)}`);
+    const success = setPersistedState({ url: urlToStore });
+    if (!success) {
+      console.warn(`[Persist] ${source}: state write failed`);
+    }
+  };
+
+  useWebViewEvent<{ url: string }>(
+    IncomingShellEvent.URL_SYNC,
+    ({ url: syncUrl }) => persistUrl(syncUrl, "urlSync")
+  );
 
   // This effect handles sending queued messages
   useEffect(() => {
@@ -223,16 +249,18 @@ const Web = () => {
     }, 2 * 1000);
   }, [isReady, pendingMessages, dispatch]);
 
-  // Process a single message from the queue
-  const processMessage = async (message: {
-    type: string;
-    id: string;
-    colorSchemeKey?: string;
-    payload: any;
-    timestamp: number;
-  }) => {
+  // Process a single message from the queue: validate it and hand it to the
+  // handlers registered with useWebViewEvent (see lib/webViewMessages.ts).
+  const processMessage = async (message: QueuedMessage) => {
+    if (typeof message?.type !== "string") {
+      if (__DEV__) {
+        console.warn("WebView message without a type:", message);
+      }
+      return;
+    }
+
     const startTime = Date.now();
-    
+
     try {
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => {
@@ -242,62 +270,7 @@ const Web = () => {
         }, 3000)
       );
 
-      const processingPromise = async () => {
-        switch (message.type) {
-          case "routeChange":
-            onNavigationStateChange(message.payload);
-            break;
-          case "urlSync": {
-            const syncUrl = message.payload.url;
-            if (!isFrontendUrl(syncUrl)) {
-              break;
-            }
-            const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(syncUrl);
-            if (shouldPersist && syncUrl !== persistedState.url) {
-              console.log(`[Persist] urlSync: ${syncUrl}`);
-              setPersistedState({ url: syncUrl });
-            }
-            break;
-          }
-          case "share":
-            await share(message.payload);
-            break;
-          case "haptic":
-            await Haptics.notificationAsync(message.payload.type);
-            break;
-          case "play-audio":
-            setGlobalState({ autoPlayAudio: message.payload });
-            setPersistedState({
-              audio: message.payload,
-            });
-            break;
-          case "isSignedIn":
-            setPersistedState({ isSignedIn: message.payload });
-            break;
-          case "fullscreen-enter":
-            setGlobalState({ isFullscreen: true });
-            break;
-          case "fullscreen-exit":
-            setGlobalState({ isFullscreen: false });
-            break;
-          case "setColorScheme":
-            setPersistedState({ userSetColorScheme: message.colorSchemeKey });
-            break;
-          case "ackMessage":
-            dispatch({
-              type: "clearMessage",
-              id: message.id,
-            });
-            break;
-          case "external-link":
-            handleExternalLink();
-            break;
-          default:
-            WebViewEventEmitter.emit(message.type, message.payload);
-        }
-      };
-
-      await Promise.race([processingPromise(), timeoutPromise]);
+      await Promise.race([dispatchWebViewMessage(message), timeoutPromise]);
       
       // Log slow processing
       const processingTime = Date.now() - startTime;
@@ -343,12 +316,7 @@ const Web = () => {
   // Fast, non-blocking message handler - just parse and queue
   const onMessage = (e: WebViewMessageEvent) => {
     try {
-      const message: {
-        type: string;
-        id: string;
-        colorSchemeKey?: string;
-        payload: any;
-      } = JSON.parse(e.nativeEvent.data) || {};
+      const message: IncomingWebViewMessage = JSON.parse(e.nativeEvent.data) || {};
       
       devLog("onMessage (queued)", message);
       
@@ -371,110 +339,73 @@ const Web = () => {
     }
   };
 
-  const share = async ({
-    url,
-    title,
-    message,
-    subject,
-    dialogTitle,
-  }: {
-    url: string;
-    title: string;
-    message: string;
-    subject: string;
-    dialogTitle: string;
-  }) => {
-    try {
-      await Share.share(
-        Platform.OS === "ios"
-          ? {
-              url,
-              title,
-              message,
-            }
-          : {
-              title,
-              message: [message, url].filter(Boolean).join("\n"),
-            },
-        {
-          dialogTitle,
-          subject,
-        }
-      );
-    } catch (error) {
-      // eslint-disable-next-line no-alert
-      alert(error instanceof Error ? error.message : "An error occurred");
-    }
-  };
-
-  const captureWebViewFailure = (kind: string, summary: string, data: object) => {
-    Sentry.captureMessage(`WebView ${kind}: ${summary}`, {
-      level: "error",
+  const captureWebViewFailure = (
+    kind: "onError" | "onHttpError",
+    code: number,
+    description: string,
+    data: object,
+    level: Sentry.SeverityLevel = "error"
+  ) => {
+    Sentry.captureMessage(`WebView ${kind}: ${code} ${description}`, {
+      level,
+      // One issue per failure type and code. The description is localized
+      // (German/English), so it must not split the grouping.
+      fingerprint: ["webview", kind, String(code)],
       contexts: { webview: { ...data, expectedUrl: webUrl } },
     });
   };
 
+  // Called once per failed page load.
   const onWebViewError = (e: WebViewErrorEvent) => {
     const { code, description } = e.nativeEvent;
-    captureWebViewFailure("onError", `${code} ${description}`, e.nativeEvent);
+    if (code === OFFLINE_ERROR_CODE) {
+      // The device is offline: not a bug. Keep it as context for later events.
+      Sentry.addBreadcrumb({
+        category: "webview",
+        level: "warning",
+        message: `WebView offline: ${code} ${description}`,
+      });
+      return;
+    }
+    captureWebViewFailure("onError", code, description, e.nativeEvent);
   };
 
   const onWebViewHttpError = (e: WebViewHttpErrorEvent) => {
     const { statusCode, description } = e.nativeEvent;
     captureWebViewFailure(
       "onHttpError",
-      `${statusCode} ${description}`,
-      e.nativeEvent
+      statusCode,
+      description,
+      e.nativeEvent,
+      statusCode >= 500 ? "error" : "warning"
     );
   };
 
-  const renderWebViewError = (
-    domain: string | undefined,
-    code: number,
-    description: string
-  ) => {
-    captureWebViewFailure("renderError", `${code} ${description}`, {
-      domain,
-      code,
-      description,
-    });
-    return <NetworkError onReload={() => webviewRef.current?.reload()} />;
+  // Called on every render while the error screen is shown, so it must not
+  // report anything (that flooded Sentry). onError reports the failure once.
+  const renderWebViewError = () => (
+    <NetworkError onReload={() => webviewRef.current?.reload()} />
+  );
+
+  // Called by the WebView for page loads and History API changes (pushState,
+  // replaceState, back/forward) on both iOS and Android.
+  const onNavigationStateChange = (navState: WebViewNavigation) => {
+    currentUrlRef.current = navState.url;
+    canGoBackRef.current = navState.canGoBack;
+    persistUrl(navState.url, "navigation");
   };
 
-  const onNavigationStateChange = ({ url: urlInput }: { url: string }) => {
-    const url = urlInput.startsWith(FRONTEND_BASE_URL)
-      ? urlInput
-      : `${FRONTEND_BASE_URL}${urlInput}`;
-    if (!isFrontendUrl(url)) {
-      return;
-    }
-    // deduplicate
-    // - called by onMessage routeChange and onNavigationStateChange
-    //   - iOS triggers onNavigationStateChange for pushState in the web view
-    //   - Android does not
-    // - onNavigationStateChange is still necessary
-    //   - for all route changes via pendingUrl
-    //   - e.g. notifications & link opening
-    if (url !== persistedState.url) {
-      const shouldPersist = !/\.[a-zA-Z0-9]+$/.test(url);
-      if (shouldPersist) {
-        console.log(`[Persist] routeChange: ${url}`);
-        const success = setPersistedState({ url });
-        if (!success) {
-          console.warn("[Persist] routeChange: MMKV write failed");
-        }
-      }
-    }
-
-    if (getLast(history) !== url) {
-      setHistory((currentHistory) => {
-        if (getLast(currentHistory) === url) {
-          return currentHistory;
-        }
-        return currentHistory.concat(url);
-      });
-    }
-  };
+  // The web also reports its route changes (path only on the pages router).
+  // Redundant with onNavigationStateChange for persistence, but kept as a
+  // second source in case the WebView misses a History API change.
+  useWebViewEvent<{ url: string }>(
+    IncomingShellEvent.ROUTE_CHANGE,
+    ({ url }) =>
+      persistUrl(
+        url.startsWith(FRONTEND_BASE_URL) ? url : `${FRONTEND_BASE_URL}${url}`,
+        "routeChange"
+      )
+  );
 
   return (
     <>
@@ -491,27 +422,17 @@ const Web = () => {
           edges={
             Platform.OS === "android"
               ? ["right", "left", "top", "bottom"]
-              : ["right", "left", "top"]
+              : ["top"]
           }
         >
-          <WebView
+          <TypedWebView
             ref={webviewRef}
             source={{ uri: webUrl }}
-            applicationNameForUserAgent={`RepublikApp/${APP_VERSION}/${BUILD_NUMBER}`}
+            applicationNameForUserAgent={APP_USER_AGENT}
             onNavigationStateChange={onNavigationStateChange}
             onMessage={onMessage}
             onLoad={() => {
               setIsReady(true);
-            }}
-            onLoadStart={({ nativeEvent }) => {
-              if (isReady && nativeEvent.loading && Platform.OS === "ios") {
-                StatusBar.setNetworkActivityIndicatorVisible(true);
-              }
-            }}
-            onLoadEnd={({ nativeEvent }) => {
-              if (Platform.OS === "ios") {
-                StatusBar.setNetworkActivityIndicatorVisible(false);
-              }
             }}
             startInLoadingState
             renderLoading={() => <Loader loading />}

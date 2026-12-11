@@ -10,10 +10,6 @@ const DeepLinkingService = () => {
   useEffect(() => {
     const handleOpenURL = ({ url }: { url: string }) => {
       devLog("handleOpenURL", url);
-      // Don't navigate if trackplayer url
-      if (url === "trackplayer://notification.click") {
-        return;
-      }
       setGlobalState({ pendingUrl: rewriteBaseUrl(url) });
     };
 
@@ -28,26 +24,19 @@ const DeepLinkingService = () => {
       setGlobalState({ deepLinkingReady: true });
     };
 
-    // if (Platform.OS === "android") {
-    //   // work around regular Linking.getInitialURL promise never returning after a force quite
-    //   // https://github.com/facebook/react-native/issues/25675#issuecomment-612249911
-    //   const NativeLinking =
-    //     require("react-native/Libraries/Linking/NativeIntentAndroid").default;
-    //   NativeLinking.getInitialURL().then(onInitialUrl).catch(onInitialError);
-    // } else {
     Linking.getInitialURL().then(onInitialUrl).catch(onInitialError);
-    // }
 
-    // max wait on initial url
-    // - secondary workaround against React Native bug on Android
-    // - https://github.com/facebook/react-native/issues/25675
+    // Max wait on the initial URL: guards against getInitialURL never
+    // resolving on Android after a force quit
+    // (https://github.com/facebook/react-native/issues/25675).
     const timeout = setTimeout(() => {
       setGlobalState({ deepLinkingReady: true });
     }, 15000);
 
-    Linking.addEventListener("url", handleOpenURL);
+    const subscription = Linking.addEventListener("url", handleOpenURL);
     return () => {
       clearTimeout(timeout);
+      subscription.remove();
     };
   }, [setGlobalState]);
 

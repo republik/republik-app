@@ -7,32 +7,62 @@ import React, {
   useRef,
   ReactNode,
 } from "react";
-// import AsyncStorage from "@react-native-async-storage/async-storage";
-import { MMKV } from 'react-native-mmkv';
+import { Storage } from "expo-sqlite/kv-store";
 import * as Crypto from "expo-crypto";
 
-// MMKV v3 has proper New Architecture support
-const storage = new MMKV();
+import type { OutgoingWebViewMessage } from "./webViewMessages";
 
-export interface Message {
-  type: "postMessage" | "clearMessage" | "markMessage";
-  content?: Record<string, any>;
-  id?: string;
+// Key-value store backed by SQLite, maintained by Expo. The synchronous API is
+// used on purpose: AppStateService relies on writes finishing before the app
+// is suspended. State persisted by older app versions (in MMKV) is not
+// migrated; users start with a fresh state after updating.
+const storage = Storage;
+
+/**
+ * An app→web message waiting for the web's `ackMessage`. The whole object is
+ * serialized to the web, which reads `id` and `content`; `type` is always
+ * "postMessage" and kept for compatibility.
+ */
+export interface OutgoingMessage {
+  id: string;
+  type: "postMessage";
+  content: OutgoingWebViewMessage;
   mark?: boolean;
 }
 
-interface PersistedState {
-  [key: string]: any;
+export type MessageAction =
+  | { type: "postMessage"; content: OutgoingWebViewMessage }
+  | { type: "clearMessage"; id?: string }
+  | { type: "markMessage"; id: string; mark: boolean };
+
+/** The colour scheme chosen in the web's settings. */
+export type ColorSchemeSetting = "auto" | "light" | "dark";
+
+/** Survives app restarts (written to storage on every change). */
+export interface PersistedState {
+  url?: string;
+  isSignedIn?: boolean;
+  userSetColorScheme?: ColorSchemeSetting;
+}
+
+/** Lives only while the app runs. */
+export interface GlobalStateValues {
+  appState?: string;
+  pendingUrl?: string | null;
+  isFullscreen?: boolean;
+  deepLinkingReady?: boolean;
+  pushReady?: boolean;
+  persistedStateReady?: boolean;
 }
 
 interface GlobalStateContext {
   error: Error | undefined;
   persistedState: PersistedState;
   setPersistedState: (newState: Partial<PersistedState>) => boolean;
-  globalState: Record<string, any>;
-  setGlobalState: (newState: Record<string, any>) => void;
-  pendingMessages: Message[];
-  dispatch: React.Dispatch<Message>;
+  globalState: GlobalStateValues;
+  setGlobalState: (newState: Partial<GlobalStateValues>) => void;
+  pendingMessages: OutgoingMessage[];
+  dispatch: React.Dispatch<MessageAction>;
 }
 
 
@@ -50,18 +80,17 @@ export const useGlobalState = (): GlobalStateContext => {
 
 const KEY = "globalState";
 
-// Updated readStore using MMKV
 const readStore = ({
   setPersistedStateInternal,
   setGlobalState,
   setError,
 }: {
   setPersistedStateInternal: (state: PersistedState) => void;
-  setGlobalState: (state: Record<string, any>) => void;
+  setGlobalState: (state: Partial<GlobalStateValues>) => void;
   setError: (error: Error) => void;
 }) => {
   try {
-    const storedStateString = storage.getString(KEY);
+    const storedStateString = storage.getItemSync(KEY);
     const storedState = storedStateString ? JSON.parse(storedStateString) : {};
     setPersistedStateInternal(storedState);
   } catch (e) {
@@ -71,7 +100,6 @@ const readStore = ({
   setGlobalState({ persistedStateReady: true });
 };
 
-// Updated writeStore using MMKV
 const writeStore = ({
   persistedState,
   setError,
@@ -80,7 +108,7 @@ const writeStore = ({
   setError: (error: Error) => void;
 }): boolean => {
   try {
-    storage.set(KEY, JSON.stringify(persistedState));
+    storage.setItemSync(KEY, JSON.stringify(persistedState));
     return true;
   } catch (e) {
     console.error("writeStore", e);
@@ -89,7 +117,10 @@ const writeStore = ({
   }
 };
 
-const messageReducer = (state: Message[], action: Message) => {
+const messageReducer = (
+  state: OutgoingMessage[],
+  action: MessageAction
+): OutgoingMessage[] => {
   switch (action.type) {
     case "postMessage":
       return state.concat({
@@ -154,9 +185,9 @@ export const GlobalStateProvider: React.FC<GlobalStateProviderProps> = ({
     [setError]
   );
 
-  const [globalState, setGlobalStateRaw] = useState<Record<string, any>>({});
+  const [globalState, setGlobalStateRaw] = useState<GlobalStateValues>({});
   const setGlobalState = useCallback(
-    (newState: Record<string, any>) =>
+    (newState: Partial<GlobalStateValues>) =>
       setGlobalStateRaw((state) => ({ ...state, ...newState })),
     []
   );

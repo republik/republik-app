@@ -4,7 +4,12 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 
 import { useGlobalState } from "@/lib/GlobalState";
-import { APP_VERSION, rewriteBaseUrl, devLog } from "@/constants/constants";
+import { OutgoingShellEvent } from "@/lib/webViewMessages";
+import {
+  APP_VERSION,
+  APP_USER_AGENT,
+  rewriteBaseUrl,
+} from "@/constants/constants";
 
 function handleRegistrationError(errorMessage: string) {
   console.warn(errorMessage);
@@ -118,7 +123,7 @@ const PushService = () => {
           dispatch({
             type: "postMessage",
             content: {
-              type: "onPushRegistered",
+              type: OutgoingShellEvent.ON_PUSH_REGISTERED,
               data: {
                 token: token,
                 os: Platform.OS,
@@ -127,7 +132,9 @@ const PushService = () => {
                 model: Device.modelName,
                 deviceId: Device.modelId,
                 appVersion: APP_VERSION,
-                userAgent: `${Device} RepublikApp/${APP_VERSION}`,
+                userAgent: [Device.osName, Device.osVersion, APP_USER_AGENT]
+                  .filter(Boolean)
+                  .join(" "),
               },
             },
           });
@@ -147,7 +154,7 @@ const PushService = () => {
           dispatch({
             type: "postMessage",
             content: {
-              type: "authorization",
+              type: OutgoingShellEvent.AUTHORIZATION,
               url: data.url,
             },
           });

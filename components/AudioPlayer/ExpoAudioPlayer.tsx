@@ -1,6 +1,7 @@
 /**
- * ExpoAudioPlayer - Prototype implementation using expo-audio
- * This is a drop-in replacement for HeadlessAudioPlayer using expo-audio SDK 55
+ * ExpoAudioPlayer plays the audio the web player controls, using expo-audio.
+ * It has no UI of its own: the web sends commands (see IncomingAudioEvent in
+ * lib/webViewMessages.ts) and the player reports its state back.
  */
 import { AudioQueueItem } from "./types/AudioQueueItem";
 import { AudioEvent } from "./AudioEvent";
@@ -11,22 +12,37 @@ import {
   AudioStatus,
   setAudioModeAsync,
 } from "expo-audio";
+import { Asset } from "expo-asset";
 import useWebViewEvent from "@/lib/useWebViewEvent";
 import useInterval from "@/lib/useInterval";
 import { useGlobalState } from "@/lib/GlobalState";
-import { AppState, AppStateStatus, BackHandler, Platform } from "react-native";
+import { AppState, BackHandler, Platform } from "react-native";
 
 type AudioObject = {
   item: AudioQueueItem;
   url: string;
   title: string;
   artist: string;
-  artwork: string;
+  // A remote image URL, or the bundled fallback image (a module id from require()).
+  artwork: string | number;
   duration: number;
   initialTime?: number;
 };
 
 const SYNC_INTERVAL_WHILE_PLAYING = 500;
+
+// Audio commands have always run without holding up the WebView message
+// queue: seeking can take a while, and the web does not expect later
+// messages to wait for it.
+const NOT_BLOCKING = { blocking: false };
+
+// Keep in sync with SKIP_FORWARD_TIME / SKIP_BACKWARD_TIME of the web player
+// (plattform: apps/www/src/components/Audio/AudioPlayerController.tsx), so the
+// lock-screen buttons skip as far as the in-app buttons do.
+const LOCK_SCREEN_SEEK_FORWARD_SECONDS = 30;
+const LOCK_SCREEN_SEEK_BACKWARD_SECONDS = 10;
+
+const FALLBACK_ARTWORK = require("../../assets/images/playlist-logo.png");
 
 function getAudioObjectFromQueueItem(
   item: AudioQueueItem,
@@ -42,8 +58,7 @@ function getAudioObjectFromQueueItem(
     url: audioSource.mp3,
     title: title || "Republik",
     artist: "Republik",
-    artwork:
-      coverImage || image || require("../../assets/images/playlist-logo.png"),
+    artwork: coverImage || image || FALLBACK_ARTWORK,
     duration: audioSource.durationMs / 1000,
   };
 }
@@ -63,13 +78,16 @@ type AudioPlayerState = {
 };
 
 const ExpoAudioPlayer = () => {
-  const appState = useRef<AppStateStatus>(AppState.currentState);
+  const appState = useRef(AppState.currentState);
   const { dispatch } = useGlobalState();
   const playerRef = useRef<AudioPlayer | null>(null);
   const lazyInitializedTrack = useRef<AudioObject | null>(null);
   const activeTrackRef = useRef<AudioObject | null>(null);
   const isInitializedRef = useRef(false);
   const playbackRateRef = useRef(1);
+  const fallbackArtworkUriRef = useRef<string | undefined>(undefined);
+  const wasPlayingRef = useRef(false);
+  const lastReportedPlayerErrorRef = useRef<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [uiState, setUIState] = useState<UIState>({
@@ -87,6 +105,18 @@ const ExpoAudioPlayer = () => {
     playerRef.current = createAudioPlayer(null, {
       updateInterval: SYNC_INTERVAL_WHILE_PLAYING,
     });
+
+    // The lock screen loads artwork from a URL. Resolve the bundled fallback
+    // image to a local file once, so tracks without a cover still get artwork
+    // (since SDK 58, missing artworkUrl clears the artwork on both platforms).
+    Asset.fromModule(FALLBACK_ARTWORK)
+      .downloadAsync()
+      .then((asset) => {
+        fallbackArtworkUriRef.current = asset.localUri ?? asset.uri;
+      })
+      .catch((error) =>
+        console.warn("Could not resolve fallback lock screen artwork", error)
+      );
 
     return () => {
       playerRef.current?.remove();
@@ -154,7 +184,7 @@ const ExpoAudioPlayer = () => {
       dispatch({
         type: "postMessage",
         content: {
-          type: "onAppMediaProgressUpdate",
+          type: AudioEvent.MEDIA_PROGRESS_UPDATE,
           currentTime: player.currentTime,
           mediaId,
         },
@@ -181,6 +211,29 @@ const ExpoAudioPlayer = () => {
   const applyPlaybackRate = useCallback((player: AudioPlayer) => {
     player.setPlaybackRate(playbackRateRef.current);
   }, []);
+
+  const activateLockScreen = useCallback(
+    (player: AudioPlayer, track: AudioObject) => {
+      player.setActiveForLockScreen(
+        true,
+        {
+          title: track.title,
+          artist: track.artist,
+          artworkUrl:
+            typeof track.artwork === "string"
+              ? track.artwork
+              : fallbackArtworkUriRef.current,
+        },
+        {
+          showSeekForward: true,
+          showSeekBackward: true,
+          seekForwardIntervalSeconds: LOCK_SCREEN_SEEK_FORWARD_SECONDS,
+          seekBackwardIntervalSeconds: LOCK_SCREEN_SEEK_BACKWARD_SECONDS,
+        }
+      );
+    },
+    []
+  );
 
   const syncStateWithWebUI = useCallback(async () => {
     const player = playerRef.current;
@@ -237,6 +290,24 @@ const ExpoAudioPlayer = () => {
         setIsPlaying(status.playing);
         setIsBuffering(status.isBuffering);
 
+        // Playback can stop without a command from the web UI: lock screen or
+        // notification controls, phone calls and other audio focus loss, and
+        // (since SDK 58, Android) unplugged headphones or Bluetooth. The sync
+        // interval stops together with playback, so push the new state once.
+        if (status.playing !== wasPlayingRef.current) {
+          wasPlayingRef.current = status.playing;
+          syncStateWithWebUI();
+        }
+
+        // Load and playback errors (e.g. an unreachable mp3) are reported on
+        // the status since SDK 56 rather than thrown. Report each one once.
+        if (status.error && status.error !== lastReportedPlayerErrorRef.current) {
+          lastReportedPlayerErrorRef.current = status.error;
+          handleError(new Error(status.error));
+        } else if (!status.error) {
+          lastReportedPlayerErrorRef.current = null;
+        }
+
         if (status.didJustFinish && activeTrackRef.current) {
           handleQueueAdvance(activeTrackRef.current.item.id);
           resetCurrentTrack();
@@ -247,7 +318,7 @@ const ExpoAudioPlayer = () => {
     return () => {
       statusListener.remove();
     };
-  }, [handleQueueAdvance, resetCurrentTrack]);
+  }, [handleQueueAdvance, resetCurrentTrack, syncStateWithWebUI, handleError]);
 
   const handlePlay = useCallback(
     async (initialTime?: number) => {
@@ -262,18 +333,7 @@ const ExpoAudioPlayer = () => {
             activeTrackRef.current = track;
 
             player.replace({ uri: track.url });
-            player.setActiveForLockScreen(
-              true,
-              {
-                title: track.title,
-                artist: track.artist,
-                artworkUrl: typeof track.artwork === "string" ? track.artwork : undefined,
-              },
-              {
-                showSeekForward: true,
-                showSeekBackward: true,
-              }
-            );
+            activateLockScreen(player, track);
 
             initialTime = track.initialTime;
           }
@@ -301,7 +361,7 @@ const ExpoAudioPlayer = () => {
         handleError(error);
       }
     },
-    [syncStateWithWebUI, applyPlaybackRate, handleError]
+    [syncStateWithWebUI, applyPlaybackRate, activateLockScreen, handleError]
   );
 
   const handlePause = useCallback(async () => {
@@ -411,13 +471,17 @@ const ExpoAudioPlayer = () => {
     isPlaying || isBuffering ? SYNC_INTERVAL_WHILE_PLAYING : null
   );
 
-  useWebViewEvent<number | undefined>(AudioEvent.PLAY, handlePlay);
-  useWebViewEvent<void>(AudioEvent.PAUSE, handlePause);
-  useWebViewEvent<void>(AudioEvent.STOP, handleStop);
-  useWebViewEvent<number>(AudioEvent.SEEK, handleSeek);
-  useWebViewEvent<number>(AudioEvent.FORWARD, handleForward);
-  useWebViewEvent<number>(AudioEvent.BACKWARD, handleBackward);
-  useWebViewEvent<number>(AudioEvent.PLAYBACK_RATE, handlePlaybackRate);
+  useWebViewEvent<number | undefined>(AudioEvent.PLAY, handlePlay, NOT_BLOCKING);
+  useWebViewEvent<void>(AudioEvent.PAUSE, handlePause, NOT_BLOCKING);
+  useWebViewEvent<void>(AudioEvent.STOP, handleStop, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.SEEK, handleSeek, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.FORWARD, handleForward, NOT_BLOCKING);
+  useWebViewEvent<number>(AudioEvent.BACKWARD, handleBackward, NOT_BLOCKING);
+  useWebViewEvent<number>(
+    AudioEvent.PLAYBACK_RATE,
+    handlePlaybackRate,
+    NOT_BLOCKING
+  );
 
   type AudioSetupData = {
     item: AudioQueueItem;
@@ -458,21 +522,7 @@ const ExpoAudioPlayer = () => {
         const player = playerRef.current;
         if (player) {
           player.replace({ uri: audioObject.url });
-          player.setActiveForLockScreen(
-            true,
-            {
-              title: audioObject.title,
-              artist: audioObject.artist,
-              artworkUrl:
-                typeof audioObject.artwork === "string"
-                  ? audioObject.artwork
-                  : undefined,
-            },
-            {
-              showSeekForward: true,
-              showSeekBackward: true,
-            }
-          );
+          activateLockScreen(player, audioObject);
         }
 
         syncStateWithWebUI();
@@ -484,11 +534,14 @@ const ExpoAudioPlayer = () => {
       } catch (error: any) {
         handleError(error);
       }
-    }
+    },
+    NOT_BLOCKING
   );
 
-  useWebViewEvent<UIState>(AudioEvent.UPDATE_UI_STATE, (newUIState: UIState) =>
-    setUIState(newUIState)
+  useWebViewEvent<UIState>(
+    AudioEvent.UPDATE_UI_STATE,
+    (newUIState: UIState) => setUIState(newUIState),
+    NOT_BLOCKING
   );
 
   useEffect(() => {
@@ -512,7 +565,7 @@ const ExpoAudioPlayer = () => {
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextAppState) => {
       if (
-        appState.current.match(/inactive|background/) &&
+        appState.current?.match(/inactive|background/) &&
         nextAppState === "active"
       ) {
         syncStateWithWebUI();

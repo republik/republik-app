@@ -140,13 +140,35 @@ Copy `.env.example` to `.env` and fill in the required values:
 
 ### URL Persistence
 
-The app persists the WebView's current URL to MMKV storage so users return to their last-viewed page on next launch. Three complementary strategies ensure the URL is saved reliably:
+The app persists the WebView's current URL to a SQLite-backed key-value store (`expo-sqlite/kv-store`) so users return to their last-viewed page on next launch. Three complementary strategies ensure the URL is saved reliably:
 
-1. **Navigation events**: The web frontend sends a `routeChange` postMessage on every navigation. On iOS, `onNavigationStateChange` also fires for `pushState` navigations. Both paths write to MMKV immediately.
-2. **Periodic sync**: A 10-second interval reads `window.location.href` from the WebView and persists it if it differs from the stored value — a safety net in case a `routeChange` message is dropped.
-3. **Background flush**: When the app transitions to background or inactive, a synchronous MMKV write is forced as a last-chance flush before the OS suspends the process.
+1. **Navigation events**: The WebView's `onNavigationStateChange` fires for page loads and History API changes (`pushState`, `replaceState`, back/forward) on iOS and Android. The web frontend also sends a `routeChange` postMessage on every navigation. Both paths write to storage immediately.
+2. **Periodic sync**: A 10-second interval reads `window.location.href` from the WebView and persists it if it differs from the stored value — a safety net in case a navigation event is missed.
+3. **Background flush**: When the app transitions to background or inactive, a synchronous storage write is forced as a last-chance flush before the OS suspends the process.
 
-> **Android note:** `onNavigationStateChange` does not fire for `history.pushState()` calls. SPA navigation on Android relies entirely on `routeChange` messages from the web frontend.
+URLs are stored without `#hash`. One-time pages, such as the sign-in confirmation (`/mitteilung`) or URLs with a `token` parameter, are not stored, and a stored URL is checked again before it is restored (`isRestorableUrl` in `lib/urls.ts`). Logs show only the path, because console output reaches Sentry in production and query strings can contain tokens or email addresses.
+
+> **Android note:** URL formats differ between the sources: the web's app router sends `routeChange` without `#hash` and with a re-encoded query, the pages router sends only the path. Do not use these events to rebuild the navigation history.
+
+### Android Back Button
+
+The hardware back button follows the WebView's own history: while `canGoBack` (reported with every `onNavigationStateChange`) is true, it calls `goBack()`. With no history left it replaces the current page with the home page, and on the home page it closes the app. The app does not keep its own copy of the history, so replace navigations and redirects on the web cannot put the two out of step.
+
+### Messages Between Web and App
+
+The web frontend talks to the app with `window.ReactNativeWebView.postMessage(JSON.stringify({ type, payload }))`. All messages take one path:
+
+1. `onMessage` in `components/Web.tsx` parses the message and appends it to a queue.
+2. The queue handles one message at a time: `processMessage` checks that it has a `type` and calls `dispatchWebViewMessage` (`lib/webViewMessages.ts`), with a 3-second timeout.
+3. `dispatchWebViewMessage` runs every handler registered for that `type` with the `useWebViewEvent` hook. In development, a message without a handler logs a warning.
+
+Message names are typed in `lib/webViewMessages.ts`: `IncomingShellEvent` for the app shell (navigation, share, haptics, fullscreen, colour scheme, acknowledgements, external links) and `IncomingAudioEvent` for the audio player. To find who handles a message, search for its enum member. Shell handlers live in `lib/useShellWebViewEvents.ts`, except `routeChange` and `urlSync`, which stay in `components/Web.tsx` because they need the WebView's history; audio handlers live in `components/AudioPlayer/ExpoAudioPlayer.tsx`.
+
+By default the queue waits for a handler's promise before it handles the next message, so messages are processed in the order they were sent (e.g. `share` waits for the share sheet, up to the timeout). Handlers registered with `{ blocking: false }`, such as the audio commands, start right away and do not hold up later messages.
+
+In the other direction, the app queues a message with `dispatch({ type: "postMessage", content })` from `useGlobalState`. `content` is an `OutgoingWebViewMessage`: its `type` is an `OutgoingShellEvent` or an outgoing `AudioEvent`, and the typecheck enforces the fields the web expects for it. `components/Web.tsx` delivers one message at a time and re-sends it every 2 seconds until the web answers with `ackMessage`.
+
+The names and payloads are a contract with the web (`plattform`, `apps/www`); keep them backwards compatible, since older web deployments and app versions are in use at the same time.
 
 ### Deep Linking
 

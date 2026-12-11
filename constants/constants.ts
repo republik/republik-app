@@ -15,10 +15,9 @@ const rewriteHost = (value: string | undefined): string => {
   return value ?? 'https://www.republik.ch';
 };
 
-export const devLog =
-  process.env.EXPO_PUBLIC_ENV === "development"
-    ? console.log.bind(console)
-    : () => {};
+// Logs only in development builds (__DEV__), like the other dev-only warnings.
+// EXPO_PUBLIC_ENV selects the frontend environment, not the build type.
+export const devLog = __DEV__ ? console.log.bind(console) : () => {};
 
 // Base urls
 export const FRONTEND_BASE_URL = rewriteHost(
@@ -42,6 +41,8 @@ export const HOME_URL = `${FRONTEND_BASE_URL}${HOME_PATH}`;
 // Misc
 export const APP_VERSION = Application.nativeApplicationVersion;
 export const BUILD_NUMBER = Application.nativeBuildVersion;
+// Appended to the WebView's user agent; the web and backend detect the app by it.
+export const APP_USER_AGENT = `RepublikApp/${APP_VERSION}/${BUILD_NUMBER}`;
 
 // Audio
 export const AUDIO_PLAYER_HEIGHT = 68;

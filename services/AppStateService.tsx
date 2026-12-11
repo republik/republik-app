@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
-import { AppState, AppStateStatus } from "react-native";
+import { AppState } from "react-native";
 
 import { useGlobalState } from "@/lib/GlobalState";
+import { OutgoingShellEvent } from "@/lib/webViewMessages";
 
 const AppStateService = () => {
   const {
@@ -11,7 +12,8 @@ const AppStateService = () => {
     dispatch,
   } = useGlobalState();
 
-  const previousAppState = useRef<AppStateStatus>(AppState.currentState);
+  // RN 0.87+ types AppState.currentState as `string | null | undefined`.
+  const previousAppState = useRef(AppState.currentState);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextAppState) => {
@@ -20,7 +22,7 @@ const AppStateService = () => {
         (nextAppState === "background" || nextAppState === "inactive")
       ) {
         // Passing {} changes no data, but forces a synchronous re-write of
-        // the current in-memory state to MMKV. This is a last-chance flush
+        // the current in-memory state to storage. This is a last-chance flush
         // before the OS suspends (or potentially kills) the process.
         console.log("[Persist] background flush");
         setPersistedState({});
@@ -41,7 +43,7 @@ const AppStateService = () => {
     dispatch({
       type: "postMessage",
       content: {
-        type: "appState",
+        type: OutgoingShellEvent.APP_STATE,
         current: appState,
       },
     });
