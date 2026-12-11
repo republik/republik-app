@@ -41,6 +41,18 @@ const NOT_BLOCKING = { blocking: false };
 // lock-screen buttons skip as far as the in-app buttons do.
 const LOCK_SCREEN_SEEK_FORWARD_SECONDS = 30;
 const LOCK_SCREEN_SEEK_BACKWARD_SECONDS = 10;
+// A track only counts as finished if playback got this close to the end.
+// Same threshold as fetchInitialTime in the web's AudioPlayerController, which
+// treats progress within 10s of the end as listened.
+const PLAYBACK_ENDED_OFFSET_SECONDS = 10;
+
+// Both platforms also report a stream cut off by a bad connection as finished
+// (iOS even reports the full duration as position), so check the last position
+// seen before the finish event. Without a usable duration, trust the player.
+function isPlaybackComplete(lastPosition: number, duration: number) {
+  if (!duration || !isFinite(duration)) return true;
+  return lastPosition >= duration - PLAYBACK_ENDED_OFFSET_SECONDS;
+}
 
 const FALLBACK_ARTWORK = require("../../assets/images/playlist-logo.png");
 
@@ -88,6 +100,7 @@ const ExpoAudioPlayer = () => {
   const fallbackArtworkUriRef = useRef<string | undefined>(undefined);
   const wasPlayingRef = useRef(false);
   const lastReportedPlayerErrorRef = useRef<string | null>(null);
+  const lastPositionRef = useRef(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [uiState, setUIState] = useState<UIState>({
@@ -177,20 +190,24 @@ const ExpoAudioPlayer = () => {
     });
   }, [dispatch]);
 
-  const saveProgressToWeb = useCallback((track: AudioObject | null) => {
-    const player = playerRef.current;
-    const mediaId = track?.item.document.meta?.audioSource?.mediaId;
-    if (player && mediaId && player.currentTime > 0) {
-      dispatch({
-        type: "postMessage",
-        content: {
-          type: AudioEvent.MEDIA_PROGRESS_UPDATE,
-          currentTime: player.currentTime,
-          mediaId,
-        },
-      });
-    }
-  }, [dispatch]);
+  const saveProgressToWeb = useCallback(
+    (track: AudioObject | null, position?: number) => {
+      const player = playerRef.current;
+      const mediaId = track?.item.document.meta?.audioSource?.mediaId;
+      const currentTime = position ?? player?.currentTime ?? 0;
+      if (player && mediaId && currentTime > 0) {
+        dispatch({
+          type: "postMessage",
+          content: {
+            type: AudioEvent.MEDIA_PROGRESS_UPDATE,
+            currentTime,
+            mediaId,
+          },
+        });
+      }
+    },
+    [dispatch]
+  );
 
   const resetCurrentTrack = useCallback(async () => {
     saveProgressToWeb(activeTrackRef.current);
@@ -280,6 +297,24 @@ const ExpoAudioPlayer = () => {
     [syncStateWithWebUI, notifyQueueAdvance]
   );
 
+  // Playback stopped before the end (e.g. the connection dropped): keep the
+  // track in the queue and stop where it broke off, so the user can resume.
+  const handleAbortedPlayback = useCallback(
+    async (track: AudioObject) => {
+      const player = playerRef.current;
+      const position = lastPositionRef.current;
+      player?.pause();
+      saveProgressToWeb(track, position);
+      try {
+        await player?.seekTo(position);
+      } catch (error) {
+        console.warn("Could not restore position after aborted playback", error);
+      }
+      syncStateWithWebUI();
+    },
+    [saveProgressToWeb, syncStateWithWebUI]
+  );
+
   useEffect(() => {
     const player = playerRef.current;
     if (!player) return;
@@ -308,9 +343,17 @@ const ExpoAudioPlayer = () => {
           lastReportedPlayerErrorRef.current = null;
         }
 
-        if (status.didJustFinish && activeTrackRef.current) {
-          handleQueueAdvance(activeTrackRef.current.item.id);
-          resetCurrentTrack();
+        const track = activeTrackRef.current;
+        if (status.didJustFinish && track) {
+          const duration = status.duration || track.duration;
+          if (isPlaybackComplete(lastPositionRef.current, duration)) {
+            handleQueueAdvance(track.item.id);
+            resetCurrentTrack();
+          } else {
+            handleAbortedPlayback(track);
+          }
+        } else {
+          lastPositionRef.current = status.currentTime;
         }
       }
     );
@@ -318,7 +361,13 @@ const ExpoAudioPlayer = () => {
     return () => {
       statusListener.remove();
     };
-  }, [handleQueueAdvance, resetCurrentTrack, syncStateWithWebUI, handleError]);
+  }, [
+    handleQueueAdvance,
+    resetCurrentTrack,
+    syncStateWithWebUI,
+    handleError,
+    handleAbortedPlayback,
+  ]);
 
   const handlePlay = useCallback(
     async (initialTime?: number) => {
