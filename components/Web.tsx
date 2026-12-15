@@ -1,13 +1,8 @@
 import React, { useRef, useState, useEffect } from "react";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
-import type {
-  WebViewErrorEvent,
-  WebViewHttpErrorEvent,
-  WebViewNavigation,
-} from "react-native-webview/lib/WebViewTypes";
+import type { WebViewNavigation } from "react-native-webview/lib/WebViewTypes";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Platform, BackHandler } from "react-native";
-import * as Sentry from "@sentry/react-native";
 
 import {
   APP_USER_AGENT,
@@ -40,9 +35,6 @@ import {
 // every JSX prop into `never`. Fixed upstream in v16 (react-native-webview
 // issue #3977). Remove this alias once the Expo SDK ships webview >= 16.
 const TypedWebView = WebView<object>;
-
-// "No internet connection": iOS NSURLErrorNotConnectedToInternet, Android ERROR_HOST_LOOKUP
-const OFFLINE_ERROR_CODE = Platform.OS === "ios" ? -1009 : -2;
 
 // Based on react-native-webview injection for Android
 // https://github.com/react-native-webview/react-native-webview/blob/194c6a2335b12cc05283413c44d0948eb5156e02/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManager.java#L651-L670
@@ -339,50 +331,9 @@ const Web = () => {
     }
   };
 
-  const captureWebViewFailure = (
-    kind: "onError" | "onHttpError",
-    code: number,
-    description: string,
-    data: object,
-    level: Sentry.SeverityLevel = "error"
-  ) => {
-    Sentry.captureMessage(`WebView ${kind}: ${code} ${description}`, {
-      level,
-      // One issue per failure type and code. The description is localized
-      // (German/English), so it must not split the grouping.
-      fingerprint: ["webview", kind, String(code)],
-      contexts: { webview: { ...data, expectedUrl: webUrl } },
-    });
-  };
-
-  // Called once per failed page load.
-  const onWebViewError = (e: WebViewErrorEvent) => {
-    const { code, description } = e.nativeEvent;
-    if (code === OFFLINE_ERROR_CODE) {
-      // The device is offline: not a bug. Keep it as context for later events.
-      Sentry.addBreadcrumb({
-        category: "webview",
-        level: "warning",
-        message: `WebView offline: ${code} ${description}`,
-      });
-      return;
-    }
-    captureWebViewFailure("onError", code, description, e.nativeEvent);
-  };
-
-  const onWebViewHttpError = (e: WebViewHttpErrorEvent) => {
-    const { statusCode, description } = e.nativeEvent;
-    captureWebViewFailure(
-      "onHttpError",
-      statusCode,
-      description,
-      e.nativeEvent,
-      statusCode >= 500 ? "error" : "warning"
-    );
-  };
-
-  // Called on every render while the error screen is shown, so it must not
-  // report anything (that flooded Sentry). onError reports the failure once.
+  // Called on every render while the error screen is shown. WebView load
+  // failures are not reported to Sentry: they are almost always the user's
+  // connection, and server errors are tracked on the server and in www.
   const renderWebViewError = () => (
     <NetworkError onReload={() => webviewRef.current?.reload()} />
   );
@@ -437,8 +388,6 @@ const Web = () => {
             startInLoadingState
             renderLoading={() => <Loader loading />}
             renderError={renderWebViewError}
-            onError={onWebViewError}
-            onHttpError={onWebViewHttpError}
             // stripe url's are included to enable prolong
             // delete once shop.republik.ch is live
             originWhitelist={[
