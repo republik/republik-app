@@ -4,7 +4,7 @@ A React Native mobile application that provides a native wrapper for the [Republ
 
 ## Overview
 
-The Republik App is built with Expo SDK 55 and React Native 0.83, serving as a WebView wrapper for the Republik.ch website. The app enables browsing of Republik content while providing native mobile features like background audio playback, push notifications, and deep linking.
+The Republik App is built with Expo SDK 58, serving as a WebView wrapper for the Republik.ch website. The app enables browsing of Republik content while providing native mobile features like background audio playback, push notifications, and deep linking.
 
 ## Architecture
 
